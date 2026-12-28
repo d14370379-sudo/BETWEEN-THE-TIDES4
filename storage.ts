@@ -1,98 +1,127 @@
-// Preconfigured storage helpers for Manus WebDev templates
-// Uploads via Forge Server presigned URL to S3 (PUT direct).
-// Downloads return /manus-storage/{key} paths served via 307 redirect.
+import type { GameState } from "./types";
 
-import { ENV } from "./_core/env";
+export type SlotId = "auto" | "1" | "2" | "3";
 
-function getForgeConfig() {
-  const forgeUrl = ENV.forgeApiUrl;
-  const forgeKey = ENV.forgeApiKey;
+export interface SaveData {
+  slot: SlotId;
+  savedAt: number;
+  state: GameState;
+  chapterTitle: string;
+  preview: string;
+  affection: GameState["affection"];
+}
 
-  if (!forgeUrl || !forgeKey) {
-    throw new Error(
-      "Storage config missing: set MANUS_API_URL and MANUS_API_KEY",
-    );
+export interface Settings {
+  textSpeed: number; // 每字毫秒
+  autoDelay: number; // 每句停留毫秒
+  sfx: boolean;
+  bgm: boolean;
+  layoutMode: "auto" | "desktop" | "mobile";
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  textSpeed: 26,
+  autoDelay: 1500,
+  sfx: true,
+  bgm: true,
+  layoutMode: "auto",
+};
+
+const SAVE_KEY = "chaosheng.saves.v1";
+const SETTINGS_KEY = "chaosheng.settings.v1";
+const ENDING_KEY = "chaosheng.endings.v1";
+const CODEX_KEY = "chaosheng.codex.v1";
+
+function safeParse<T>(raw: string | null, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
   }
-
-  return { forgeUrl: forgeUrl.replace(/\/+$/, ""), forgeKey };
 }
 
-function normalizeKey(relKey: string): string {
-  return relKey.replace(/^\/+/, "");
+export function readSaves(): Record<SlotId, SaveData | null> {
+  const empty: Record<SlotId, SaveData | null> = { auto: null, "1": null, "2": null, "3": null };
+  if (typeof window === "undefined") return empty;
+  const stored = safeParse<Record<string, SaveData>>(window.localStorage.getItem(SAVE_KEY), {});
+  return {
+    auto: stored.auto ?? null,
+    "1": stored["1"] ?? null,
+    "2": stored["2"] ?? null,
+    "3": stored["3"] ?? null,
+  };
 }
 
-function appendHashSuffix(relKey: string): string {
-  const hash = crypto.randomUUID().replace(/-/g, "").slice(0, 8);
-  const lastDot = relKey.lastIndexOf(".");
-  if (lastDot === -1) return `${relKey}_${hash}`;
-  return `${relKey.slice(0, lastDot)}_${hash}${relKey.slice(lastDot)}`;
-}
-
-export async function storagePut(
-  relKey: string,
-  data: Buffer | Uint8Array | string,
-  contentType = "application/octet-stream",
-): Promise<{ key: string; url: string }> {
-  const { forgeUrl, forgeKey } = getForgeConfig();
-  const key = appendHashSuffix(normalizeKey(relKey));
-
-  // 1. Get presigned PUT URL from Forge
-  const presignUrl = new URL("v1/storage/presign/put", forgeUrl + "/");
-  presignUrl.searchParams.set("path", key);
-
-  const presignResp = await fetch(presignUrl, {
-    headers: { Authorization: `Bearer ${forgeKey}` },
-  });
-
-  if (!presignResp.ok) {
-    const msg = await presignResp.text().catch(() => presignResp.statusText);
-    throw new Error(`Storage presign failed (${presignResp.status}): ${msg}`);
+export function writeSave(slot: SlotId, state: GameState): SaveData {
+  const saves = readSaves();
+  const lastLine = [...state.history].reverse().find((line) => line.text.length > 0);
+  const data: SaveData = {
+    slot,
+    savedAt: Date.now(),
+    state,
+    chapterTitle: state.chapterTitle,
+    preview: lastLine ? lastLine.text.slice(0, 46) : "",
+    affection: { ...state.affection },
+  };
+  saves[slot] = data;
+  if (typeof window !== "undefined") {
+    window.localStorage.setItem(SAVE_KEY, JSON.stringify(saves));
   }
-
-  const { url: s3Url } = (await presignResp.json()) as { url: string };
-  if (!s3Url) throw new Error("Forge returned empty presign URL");
-
-  // 2. PUT file directly to S3
-  const blob =
-    typeof data === "string"
-      ? new Blob([data], { type: contentType })
-      : new Blob([data as any], { type: contentType });
-
-  const uploadResp = await fetch(s3Url, {
-    method: "PUT",
-    headers: { "Content-Type": contentType },
-    body: blob,
-  });
-
-  if (!uploadResp.ok) {
-    throw new Error(`Storage upload to S3 failed (${uploadResp.status})`);
-  }
-
-  return { key, url: `/manus-storage/${key}` };
+  return data;
 }
 
-export async function storageGet(relKey: string): Promise<{ key: string; url: string }> {
-  const key = normalizeKey(relKey);
-  return { key, url: `/manus-storage/${key}` };
+export function deleteSave(slot: SlotId) {
+  const saves = readSaves();
+  saves[slot] = null;
+  if (typeof window !== "undefined") {
+    window.localStorage.setItem(SAVE_KEY, JSON.stringify(saves));
+  }
 }
 
-export async function storageGetSignedUrl(relKey: string): Promise<string> {
-  const { forgeUrl, forgeKey } = getForgeConfig();
-  const key = normalizeKey(relKey);
+export function readSettings(): Settings {
+  if (typeof window === "undefined") return DEFAULT_SETTINGS;
+  return { ...DEFAULT_SETTINGS, ...safeParse<Partial<Settings>>(window.localStorage.getItem(SETTINGS_KEY), {}) };
+}
 
-  const getUrl = new URL("v1/storage/presign/get", forgeUrl + "/");
-  getUrl.searchParams.set("path", key);
+export function writeSettings(settings: Settings) {
+  if (typeof window === "undefined") return;
+  window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+}
 
-  const resp = await fetch(getUrl, {
-    headers: { Authorization: `Bearer ${forgeKey}` },
-  });
+export function readEndings(): string[] {
+  if (typeof window === "undefined") return [];
+  return safeParse<string[]>(window.localStorage.getItem(ENDING_KEY), []);
+}
 
-  if (!resp.ok) {
-    const msg = await resp.text().catch(() => resp.statusText);
-    throw new Error(`Storage signed URL failed (${resp.status}): ${msg}`);
+export function unlockEnding(id: string): string[] {
+  const list = readEndings();
+  if (!list.includes(id)) {
+    list.push(id);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(ENDING_KEY, JSON.stringify(list));
+    }
   }
+  return list;
+}
 
-  const { url } = (await resp.json()) as { url: string };
-  if (!url) throw new Error("Storage did not return a download URL");
-  return url;
+export function readCodex(): string[] {
+  if (typeof window === "undefined") return [];
+  return safeParse<string[]>(window.localStorage.getItem(CODEX_KEY), []);
+}
+
+export function mergeCodex(keys: string[]): string[] {
+  const list = new Set(readCodex());
+  keys.forEach((k) => list.add(k));
+  const merged = Array.from(list);
+  if (typeof window !== "undefined") {
+    window.localStorage.setItem(CODEX_KEY, JSON.stringify(merged));
+  }
+  return merged;
+}
+
+export function formatTime(ts: number) {
+  const d = new Date(ts);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }

@@ -1,43 +1,16 @@
-import "dotenv/config";
-import express from "express";
-import { createServer } from "http";
-import { createExpressMiddleware } from "@trpc/server/adapters/express";
-import { registerOAuthRoutes } from "./oauth";
-import { publicPlatformScript } from "./publicConfig";
-import { appRouter } from "../routers";
-import { createContext } from "./context";
-import { serveStatic, setupVite } from "./vite";
+import type { ScriptNode } from "../types";
+import { prologue } from "./prologue";
+import { ch1 } from "./ch1";
+import { ch2 } from "./ch2";
+import { ch3 } from "./ch3";
+import { ch4 } from "./ch4";
+import { ch5 } from "./ch5";
 
-async function startServer() {
-  const app = express();
-  const server = createServer(app);
-  // Configure body parser with larger size limit for file uploads
-  app.use(express.json({ limit: "50mb" }));
-  app.use(express.urlencoded({ limit: "50mb", extended: true }));
-  app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
-  app.get("/api/platform/config.js", (_req, res) => {
-    res.set("Cache-Control", "no-store").type("application/javascript").send(publicPlatformScript());
-  });
-  registerOAuthRoutes(app);
-  // tRPC API
-  app.use(
-    "/api/trpc",
-    createExpressMiddleware({
-      router: appRouter,
-      createContext,
-    })
-  );
-  // development mode uses Vite, production mode uses static files
-  if (process.env.NODE_ENV === "development") {
-    await setupVite(app, server);
-  } else {
-    serveStatic(app);
-  }
-
-  const port = Number(process.env.PORT || "3000");
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid PORT");
-  server.on("error", error => { console.error("Server failed:", error.message); process.exit(1); });
-  server.listen(port, "0.0.0.0", () => console.log(`Server listening on port ${port}`));
+export const START_NODE = "p_card";
+export const SCRIPT: ScriptNode[] = [...prologue, ...ch1, ...ch2, ...ch3, ...ch4, ...ch5];
+export function validateScript(nodes: ScriptNode[] = SCRIPT) {
+  const ids = new Set(nodes.map((n) => n.id)); const problems: string[] = [];
+  nodes.forEach((node) => { const check = (target?: string) => { if (target && !ids.has(target)) problems.push(`${node.id} → ${target}（不存在）`); }; if (node.kind === "jump") check(node.to); if (node.kind === "say" || node.kind === "card") check(node.next); if (node.kind === "branch") { node.cases.forEach((c) => check(c.to)); check(node.fallback); } if (node.kind === "choice") node.options.forEach((o) => check(o.next)); });
+  return problems;
 }
-
-startServer().catch(error => { console.error(error); process.exit(1); });
+export function reportScriptHealth() { const problems = validateScript(); if (problems.length) console.warn("[script] 劇情跳轉檢查失敗：\n" + problems.join("\n")); else console.info(`[script] ${SCRIPT.length} 個節點，跳轉檢查通過`); return problems; }
